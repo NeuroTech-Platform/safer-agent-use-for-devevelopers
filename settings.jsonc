@@ -253,5 +253,8 @@
   // Show summaries of Claude's reasoning.
   "showThinkingSummaries": true,
   // Don't connect to Remote Control (driving this session from claude.ai or the mobile app) at startup.
-  "remoteControlAtStartup": false
+  "remoteControlAtStartup": false,
+  // Don't compact a long conversation while the session is idle. Compaction replaces
+  // the conversation with a summary, so do it yourself with /compact when you choose.
+  "idleCompaction": false
 }
