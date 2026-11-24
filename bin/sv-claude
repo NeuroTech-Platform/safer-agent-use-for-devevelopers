@@ -131,8 +131,12 @@ AUTORUN=(
 )
 RUNS=()
 for n in "${AUTORUN[@]}"; do RUNS+=(":(glob)**/$n" ":(glob)**/$n/**"); done
-# Never synced: secrets, and Claude's temporary files, which stay in the copy.
-NOSECRETS=(':(glob)**/.env' ':(glob)**/.env.*' ':(exclude,glob)**/.env.example' ':(glob)**/.claude/tmp/**')
+# Files Claude writes for you to read or edit: synced both ways, even where git
+# ignores them. No tool runs code from there.
+REVIEWDIR=':(glob)**/.claude/tmp/review/**'
+RUNS+=(':(exclude,glob)**/.claude/tmp/review/**')
+# Never synced: secrets, and Claude's other temporary files, which stay in the copy.
+NOSECRETS=(':(glob)**/.env' ':(glob)**/.env.*' ':(exclude,glob)**/.env.example' ':(glob)**/.claude/tmp/**' ':(exclude,glob)**/.claude/tmp/review/**')
 # Held for your review: more deletions, or more changed files, than this at once.
 MAX_DELETES=20
 MAX_CHANGES=300
@@ -171,19 +175,24 @@ g() {
         --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 --git-dir="$S" "$@"
 }
 case "$CMD" in
-    tree)  # tree DIR [PATH...]: the folder as git sees it, without .env files
-           # and the given paths (the repositories in a plain folder), as a commit
+    tree)  # tree DIR [PATH...]: the folder as git sees it, plus .claude/tmp/review,
+           # without .env files, the rest of .claude/tmp and the given paths
+           # (the repositories in a plain folder), as a commit
         cd "$1"
         shift
         GIT_INDEX_FILE="$I" g --work-tree=. add -A --ignore-errors > /dev/null 2>&1 || true
+        GIT_INDEX_FILE="$I" g --work-tree=. add -A -f --ignore-errors -- ':(glob)**/.claude/tmp/review/**' > /dev/null 2>&1 || true
         GIT_INDEX_FILE="$I" g --work-tree=. rm --cached -r -q -f --ignore-unmatch -- \
-            ':(glob)**/.env' ':(glob)**/.env.*' ':(exclude,glob)**/.env.example' ':(glob)**/.claude/tmp/**' "$@"
+            ':(glob)**/.env' ':(glob)**/.env.*' ':(exclude,glob)**/.env.example' \
+            ':(glob)**/.claude/tmp/**' ':(exclude,glob)**/.claude/tmp/review/**' "$@"
         if ! t="$(GIT_INDEX_FILE="$I" g write-tree 2> /dev/null)"; then
             rm -f "$I"
             if [ -f "$D/$ID.last" ]; then GIT_INDEX_FILE="$I" g read-tree "$(cut -d' ' -f1 "$D/$ID.last")" 2> /dev/null || rm -f "$I"; fi
             GIT_INDEX_FILE="$I" g --work-tree=. add -A --ignore-errors > /dev/null 2>&1 || true
+            GIT_INDEX_FILE="$I" g --work-tree=. add -A -f --ignore-errors -- ':(glob)**/.claude/tmp/review/**' > /dev/null 2>&1 || true
             GIT_INDEX_FILE="$I" g --work-tree=. rm --cached -r -q -f --ignore-unmatch -- \
-                ':(glob)**/.env' ':(glob)**/.env.*' ':(exclude,glob)**/.env.example' ':(glob)**/.claude/tmp/**' "$@"
+                ':(glob)**/.env' ':(glob)**/.env.*' ':(exclude,glob)**/.env.example' \
+                ':(glob)**/.claude/tmp/**' ':(exclude,glob)**/.claude/tmp/review/**' "$@"
             t="$(GIT_INDEX_FILE="$I" g write-tree)"
         fi
         if [ -f "$D/$ID.last" ] && [ "$(cut -d' ' -f1 "$D/$ID.last")" = "$t" ]; then
@@ -240,7 +249,8 @@ case "$CMD" in
         # Worktrees from outside the user's folder are synced into .worktrees/ here.
         mkdir -p .git/info
         grep -qsx '.worktrees/' .git/info/exclude || echo '.worktrees/' >> .git/info/exclude
-        # Claude's temporary files live in .claude/tmp/, out of git and out of the sync.
+        # Claude's temporary files live in .claude/tmp/, out of git and, except
+        # .claude/tmp/review/, out of the sync.
         grep -qsx '.claude/tmp/' .git/info/exclude || echo '.claude/tmp/' >> .git/info/exclude
         # A HEAD move by Claude since the last report, for instance while no
         # session ran, is kept for the next sync's check.
@@ -317,12 +327,13 @@ notify() {  # a macOS notification; the text is passed as data, never as script
     osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "sv-claude"' -e 'end run' "$1" > /dev/null 2>&1 || true
 }
 
-u_tree() {  # your folder as git sees it, without .env files, as a tree
+u_tree() {  # your folder as git sees it, plus .claude/tmp/review, without .env files, as a tree
     local p
     local -a out=()
     while IFS= read -r p; do out+=("$p"); done < <(excl_for)
     ( cd "$RD" || exit 1
       GIT_INDEX_FILE="$UI" gu --work-tree=. add -A --ignore-errors > /dev/null 2>&1 || true
+      GIT_INDEX_FILE="$UI" gu --work-tree=. add -A -f --ignore-errors -- "$REVIEWDIR" > /dev/null 2>&1 || true
       GIT_INDEX_FILE="$UI" gu --work-tree=. rm --cached -r -q -f --ignore-unmatch -- "${NOSECRETS[@]}" ${out[@]+"${out[@]}"} || exit 1
       GIT_INDEX_FILE="$UI" gu write-tree ) || { rm -f "$UI"; return 1; }
 }
@@ -630,6 +641,12 @@ start_repo() {
         fi
         [ -d "$US" ] || git init -q --bare "$US"
         echo "$common/objects" > "$US/objects/info/alternates"
+        # Claude's files in .claude/tmp/review/ come to your folder: keep them out of its git status.
+        mkdir -p "$common/info"
+        if ! grep -qsx '.claude/tmp/' "$common/info/exclude"; then
+            echo '.claude/tmp/' >> "$common/info/exclude"
+            log "$RN: added .claude/tmp/ to its .git/info/exclude, so its git status leaves Claude's files out"
+        fi
         if [ -f "$common/info/exclude" ]; then cp "$common/info/exclude" "$US/info/exclude"; fi
 
         if no_history; then log "$RN: the copy gets no history: shallow or partial clone"; fi
