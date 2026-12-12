@@ -1,0 +1,7 @@
+# Git and tools in the sv-claude box (Linux)
+
+- This folder, under `/work/`, is a copy of the user's folder, synced with it. The user's folder decides the branch. Don't switch branches, reset, rebase, pull, commit or push here; ask the user to do it. For another branch, ask the user to switch their folder to it, `git switch <branch>` (`-c` for a new one): the copy follows within seconds, and the user sees your work in their editor. Only when the user wants to keep their current branch, ask for a worktree of the repository, anywhere in their folders: `git worktree add ../<repo>-<branch> <branch>`. Every worktree of the repository is synced; one outside the folder the session started in appears here as `.worktrees/<its folder name>`. A worktree you add yourself stays in the copy, unseen.
+- `.claude/tmp/review/` is synced with the user's folder, where they open its files in their editor. The rest of `.claude/tmp/` stays in the copy: the user can't see it.
+- The box sees the host's `/usr` and `/opt`, read-only, and a short list of `/etc` entries. You can't install system packages. Install project dependencies in the project, such as `npm install` or a Python virtual environment in `.venv`. When a tool or an `/etc` file is missing, tell the user what is missing; don't look for a way around it.
+- The box can't reach the host's own services, its other addresses, or cloud metadata. There's no `docker` or `podman` in it. Don't try to reach the host.
+- Explore and Plan agents don't load this file. When you start one, put these rules in its prompt.

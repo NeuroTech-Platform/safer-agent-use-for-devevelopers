@@ -35,9 +35,16 @@
       "Edit(~/.claude/rules/**)",
       // Claude can't change sv-claude, which runs as you: its source, anything in
       // ~/.local/bin, which is on your PATH, and its records of each session.
+      // On Linux also the box's launcher, your settings and login token for the
+      // box, and its records.
       "Edit(**/bin/sv-claude)",
       "Edit(~/.local/bin/**)",
-      "Edit(~/Library/Caches/sv-claude/**)"
+      "Edit(~/Library/Caches/sv-claude/**)",
+      "Edit(**/linux/sv_claude_box.py)",
+      "Edit(**/linux/seccomp_profile.py)",
+      "Edit(~/.local/share/sv-claude/**)",
+      "Edit(~/.config/sv-claude/**)",
+      "Edit(~/.local/state/sv-claude/**)"
     ],
     "ask": [
       // Ask before any command runs outside the sandbox, in every mode.
@@ -48,6 +55,19 @@
       "Bash(docker build *)",
       "Bash(docker buildx build *)",
       "Bash(docker compose *)",
+      // The same for podman, and its commands that change its machine, volumes or
+      // user namespace.
+      "Bash(podman run *)",
+      "Bash(podman exec *)",
+      "Bash(podman build *)",
+      "Bash(podman compose *)",
+      "Bash(podman container *)",
+      "Bash(podman cp *)",
+      "Bash(podman kube *)",
+      "Bash(podman machine *)",
+      "Bash(podman system *)",
+      "Bash(podman unshare *)",
+      "Bash(podman volume *)",
       // Ask before commands that run code in a cluster, or change one. Reads, such as
       // kubectl get and helm list, don't ask.
       "Bash(kubectl apply *)",
@@ -66,9 +86,11 @@
       "Bash(gh *)"
     ],
     "allow": [
-      // Read-only docker commands run without asking.
+      // Read-only docker and podman commands run without asking.
       "Bash(docker ps *)",
-      "Bash(docker logs *)"
+      "Bash(docker logs *)",
+      "Bash(podman ps *)",
+      "Bash(podman logs *)"
     ]
   },
 
@@ -156,6 +178,7 @@
         "quay.io",
         "mcr.microsoft.com",
         "gcr.io",
+        "mirror.gcr.io",
         "nvcr.io",
 
         // Rust

@@ -40,3 +40,12 @@ Keep `sec-default@builtin` in the list: it is the guard. Check in a session with
 ## Stop repositories from loosening the sandbox
 
 With `"allowUnsandboxedCommands": true`, a repository can still add `excludedCommands` and turn on weaker sandbox options. To stop that, set it to `false` in the managed file. Claude then can never retry a command outside the sandbox: you run blocked commands yourself.
+
+## In the Linux box
+
+`sv-claude`'s box on Linux ([linux.md](linux.md)) has its own `/etc/claude-code/`, built at each start. Your host's managed file and the files in its `managed-settings.d/` are copied in, read-only. The box adds one more file, which loads last:
+
+- `allowManagedDomainsOnly`, so that a repository can't add hosts, excluded commands or writable paths to the sandbox. The hosts come from your host's managed settings if they list some, otherwise from the box's own `settings.json`.
+- The `no-email` mod as the organisation's plugin, from the copy installed with `sv-claude`, unless your managed settings already list `prependPlugins`. Then add the mod to your own list, as above.
+
+Claude also starts with a settings file on its command line that keeps its sandbox at full strength: `failIfUnavailable`, no weaker nested sandbox, no Unix sockets. Where an organisation delivers its settings from Anthropic's servers, Claude Code skips managed files, the box's included; the command-line settings still apply.

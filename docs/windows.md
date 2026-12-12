@@ -29,6 +29,30 @@ Start `claude` from the WSL terminal, not from PowerShell or CMD. In the Claude 
 
 The seccomp filter matters most here: without it, sandboxed commands can start Windows programs, such as `cmd.exe`, outside the sandbox.
 
+## The box in WSL2 (untested)
+
+[linux.md](linux.md)'s box, `sv-claude`, should work in WSL2 with Ubuntu 24.04 or 26.04, but nobody has run it there yet. In WSL, the box keeps more out than on Linux:
+
+- Your Windows drives (`/mnt/c` and the others) and WSL's own files in `/run/WSL` aren't in the box, so Claude can't start Windows programs or read your Windows files.
+- The box's seccomp profile refuses `AF_VSOCK` sockets, which lead to services on the Windows side.
+
+It needs systemd in WSL, for rootless Podman. In `/etc/wsl.conf`:
+
+```ini
+[boot]
+systemd=true
+```
+
+Then, in PowerShell, `wsl --shutdown`, and open the WSL terminal again. Follow [linux.md](linux.md) from step 1.
+
+Managed settings on the Windows side don't reach the box, as they don't reach WSL. If you try it, run these checks in a session and report the results:
+
+| Command | Expected result |
+| --- | --- |
+| `ls /mnt` | Empty, or `No such file or directory` |
+| `python3 -c 'import socket; socket.socket(40, socket.SOCK_STREAM)'` | `PermissionError` |
+| `cmd.exe /c ver` | `command not found` |
+
 ## When something fails
 
 | Problem | Fix |
