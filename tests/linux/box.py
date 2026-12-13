@@ -19,11 +19,15 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-SCRIPT = os.environ.get("SV_CLAUDE_SCRIPT", str(REPO / "bin" / "sv-claude.new"))
+# bin/sv-claude.new while one waits for review, else bin/sv-claude.
+NEW = REPO / "bin" / "sv-claude.new"
+SCRIPT = os.environ.get("SV_CLAUDE_SCRIPT", str(NEW if NEW.exists() else REPO / "bin" / "sv-claude"))
 T = Path.home() / "svbt"
 PROJ = T / "proj"
+# The box's launcher: linux/sv_claude_box.py.new while one waits for review.
+LIB = T / "lib"
 ENV = dict(os.environ, XDG_CONFIG_HOME=str(T / "config"), XDG_STATE_HOME=str(T / "state"),
-           SV_CLAUDE_LIB=str(REPO / "linux"), SV_CLAUDE_INTERVAL="1",
+           SV_CLAUDE_LIB=str(LIB), SV_CLAUDE_INTERVAL="1",
            SV_CLAUDE_MARKETPLACE=str(T / "marketplace"))
 results = []
 
@@ -53,6 +57,10 @@ def setup():
     (seed / "settings.json").write_text("\n".join(lines) + "\n")
     for rule in (REPO / "rules").glob("*.md"):
         shutil.copy(rule, seed / "rules")
+    LIB.mkdir(parents=True)
+    box = REPO / "linux" / "sv_claude_box.py.new"
+    shutil.copy(box if box.exists() else REPO / "linux" / "sv_claude_box.py", LIB / "sv_claude_box.py")
+    shutil.copy(REPO / "linux" / "seccomp_profile.py", LIB)
     # The marketplace as docs/linux.md installs it.
     (T / "marketplace").mkdir()
     shutil.copytree(REPO / ".claude-plugin", T / "marketplace" / ".claude-plugin")
@@ -191,7 +199,7 @@ def main():
     sync_box, cid = box + "-sync", ids[0]
     st = T / "state" / "sv-claude" / f"proj-{cid}"
     penv = dict(ENV, CONTAINERS_CONF=str(T / "state" / "sv-claude" / "containers.conf"))
-    r = subprocess.run(["python3", "-I", str(REPO / "linux" / "sv_claude_box.py"), "start", sync_box, cid, "offline", str(st),
+    r = subprocess.run(["python3", "-I", str(LIB / "sv_claude_box.py"), "start", sync_box, cid, "offline", str(st),
                         f"/work/proj-{cid}"], env=penv, text=True, capture_output=True)
     if r.returncode == 0:
         subprocess.run(["podman", "exec", "--workdir", f"/work/proj-{cid}", sync_box, "env", "-i",

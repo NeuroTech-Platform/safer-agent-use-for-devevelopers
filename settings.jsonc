@@ -44,7 +44,10 @@
       "Edit(**/linux/seccomp_profile.py)",
       "Edit(~/.local/share/sv-claude/**)",
       "Edit(~/.config/sv-claude/**)",
-      "Edit(~/.local/state/sv-claude/**)"
+      "Edit(~/.local/state/sv-claude/**)",
+      // The Sysbox helper runs as root: its source and its installed copy.
+      "Edit(**/linux/sv_claude_sysbox.py)",
+      "Edit(//usr/local/libexec/sv-claude-sysbox)"
     ],
     "ask": [
       // Ask before any command runs outside the sandbox, in every mode.

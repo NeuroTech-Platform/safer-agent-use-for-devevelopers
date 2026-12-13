@@ -21,7 +21,7 @@ Claude Code's sandbox covers shell commands only. The box covers all of Claude C
 Limits:
 
 - Commands that run outside Claude Code's sandbox reach the internet and your local network. Claude Code's sandbox limits the hosts for the others. To block the local network too, see [Network](#network).
-- The box has no `docker` or `podman` yet. See [Containers](#containers).
+- The box has no `docker` or `podman`, except through Sysbox, an opt-in with root daemons. See [Containers](#containers).
 - Remote Control and claude.ai connectors don't work with the login token ([step 3](#3-log-in)).
 
 ## Supported systems
@@ -47,9 +47,9 @@ Packages, as root:
 
 ```bash
 # Fedora
-sudo dnf install podman passt catatonit bubblewrap socat git nftables python3
+sudo dnf install podman crun passt catatonit bubblewrap socat git nftables python3
 # Ubuntu, Debian
-sudo apt-get install podman passt catatonit uidmap bubblewrap socat git nftables python3
+sudo apt-get install podman crun passt catatonit uidmap bubblewrap socat git nftables python3
 ```
 
 Ubuntu 24.04 only, a newer git:
@@ -167,6 +167,14 @@ sv-claude
 
 It refuses your home folder. Options go to Claude, for example `sv-claude --continue` or `sv-claude --resume`. Each folder keeps the same copy, so earlier conversations stay available.
 
+A container, `sv-claude-keep`, keeps the box's volumes, Claude's home folder and the copies, safe from `podman system prune --volumes`. To keep it running after your computer restarts, run once:
+
+```bash
+systemctl --user enable podman-restart.service
+```
+
+Without it, the volumes are unprotected from a restart until the next `sv-claude` start.
+
 `sv-claude` builds the box, checks it, then starts Claude in it. The check: the box runs as its own user, can write only its home folder and the copy, sees no other home folder, runs the host's `bwrap` with a fresh `/proc` as Claude Code's sandbox needs, and refuses `AF_VSOCK` sockets; its network table is loaded. If any of these fails, `sv-claude` stops, saying why, and Claude doesn't start. When the session ends, the box is removed. Claude's home folder and the copy stay, as Podman volumes.
 
 ### Sync
@@ -206,9 +214,92 @@ To block the local network too (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.6
 
 ### Containers
 
-The box has no `docker` or `podman`. Running containers from inside the box would need the box to hold more rights than it does. The plan is a separate VM for containers, run by `podman machine` as you, which mounts only the copy, as SandVault's own Colima VM does on macOS. It isn't ready. Until then, run containers yourself, outside the box.
+By default, the box has no `docker` or `podman`: running containers from inside the box would need the box to hold more rights than it does. Two routes give Claude containers:
 
-**Kubernetes with kind: not yet.** kind needs several user IDs, systemd in its node containers and cgroup delegation; the box gives none of them. It follows in the containers VM above. Running kind on the host, outside the box, works as before, without the box's protection.
+- **A VM of their own**, run by `podman machine` as you, with no daemon running as root, which mounts only the copy, as SandVault's own Colima VM does on macOS. It needs KVM, and it isn't ready: [handoff/podman-machine-kind.md](handoff/podman-machine-kind.md) says what remains.
+- **Sysbox**, an opt-in for now, and later the fallback where there is no KVM. It runs daemons as root. Read the next section before you install it.
+
+**Kubernetes with kind: not yet.** kind needs several user IDs, systemd in its node containers and cgroup delegation; the box gives none of them. It follows in the containers VM. With Sysbox, k3d and k0s work instead. Running kind on the host, outside the box, works as before, without the box's protection.
+
+### Containers with Sysbox (opt-in, root daemons)
+
+With Sysbox, each folder gets a container of its own with Docker inside, and Claude, in the box, reaches only that Docker. Read what you accept before you install it.
+
+**What you accept:**
+
+- **Four daemons run as root on your computer, all the time:** `containerd` and `dockerd` (Docker), and `sysbox-mgr` and `sysbox-fs` (Sysbox). A flaw in any of them is a way to root. Sysbox 0.7.2, from November 2026, fixed escapes from earlier versions, including its root daemon reading, overwriting or deleting host files through links. Keep it updated.
+- **Sysbox is sponsored by Docker but not supported by it:** fixes come "on a best effort basis".
+- **Containers share your computer's kernel.** That is weaker than the VM route.
+- **Docker changes your network setup:** its own bridges and firewall rules.
+- **A sudo rule for your account:** it lets programs running as you start and stop sv-claude's Sysbox containers through sv-claude's helper, and nothing else as root. Don't join the `docker` group instead: that group is the same as root.
+- **On Ubuntu 26.04, a rule added to AppArmor's profile for `fusermount3`:** without it, Sysbox's containers don't start.
+
+**What it gives:**
+
+- One Sysbox container per folder, with Docker inside. Root in it is an ordinary user ID on your computer, without privileges.
+- Claude reaches that Docker through one socket, which only the box's user can use: not your account, not other users.
+- Its network can't reach your computer's own addresses, link-local and cloud metadata addresses, or multicast. With `SV_CLAUDE_LAN=block`, it can't reach your local network either. These rules are on your computer, out of the container's reach.
+- `docker build` and `docker run`, and Kubernetes with k3d (k3s) or k0s, as containers of that Docker. Images stay in the container between sessions.
+
+**Limits:**
+
+- Your copy isn't in the Sysbox container: `docker run -v /work/…` gets an empty folder. Builds work, because the build context travels with the request.
+- kind doesn't run there; k3d and k0s do.
+- Tested on Ubuntu 24.04, Ubuntu 26.04 and Debian 13, on x86-64. **Fedora 45: doesn't work:** on its kernel, Sysbox can't mount `binfmt_misc` in a new container.
+
+**Install**, with sudo, from this repository's folder. Docker and Sysbox's package, checked against the SHA-256 published with the release:
+
+```bash
+# Ubuntu
+sudo apt-get install docker.io jq fuse3 rsync iptables crun
+# Debian 13: docker-cli too
+sudo apt-get install docker.io docker-cli jq fuse3 rsync iptables crun
+curl -fsSLO https://github.com/nestybox/sysbox/releases/download/v0.7.2/sysbox-ce_0.7.2.linux_amd64.deb
+echo "50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9  sysbox-ce_0.7.2.linux_amd64.deb" | sha256sum --check
+sudo apt-get install ./sysbox-ce_0.7.2.linux_amd64.deb
+```
+
+On ARM, the package is `sysbox-ce_0.7.2.linux_arm64.deb`, SHA-256 `b565c1ae4fbd4df4892e771edf121e4308db5b4699402b45768d00cda52ea2e9` (untested).
+
+Ubuntu 26.04 only, the AppArmor rule:
+
+```bash
+printf '%s\n' '# Sysbox: sysbox-fs mounts its FUSE file system for each container here.' \
+    'mount fstype=fuse* -> /var/lib/sysboxfs/**,' 'umount /var/lib/sysboxfs/**,' \
+    | sudo tee -a /etc/apparmor.d/local/fusermount3
+sudo apparmor_parser -r /etc/apparmor.d/fusermount3
+```
+
+sv-claude's helper, root-owned, and the sudo rule for it alone:
+
+```bash
+sudo install -o root -g root -m 755 linux/sv_claude_sysbox.py /usr/local/libexec/sv-claude-sysbox
+echo "$USER ALL=(root) NOPASSWD: /usr/local/libexec/sv-claude-sysbox" | sudo tee /etc/sudoers.d/sv-claude-sysbox
+sudo chmod 440 /etc/sudoers.d/sv-claude-sysbox
+sudo visudo -c
+```
+
+For Kubernetes with k3s, install k3d in `/usr/local/bin` from [its releases](https://github.com/k3d-io/k3d/releases), checking `checksums.txt`. k0s needs nothing installed: it runs from its image.
+
+**Start** with the option:
+
+```bash
+SV_CLAUDE_CONTAINERS=sysbox sv-claude
+```
+
+`sv-claude` starts the folder's Sysbox container through the helper before the box, and stops it at the end. If the helper fails, the box doesn't start. In the box, `docker` works as usual. Kubernetes, with `kubectl` through `docker exec`:
+
+```bash
+k3d cluster create dev --no-lb --wait
+docker exec k3d-dev-server-0 kubectl get pods -A
+docker run -d --privileged --name k0s --hostname k0s -v /var/lib/k0s docker.io/k0sproject/k0s:v1.37.4-k0s.0 \
+    k0s controller --enable-worker --no-taints --ignore-pre-flight-checks
+docker exec k0s k0s kubectl get nodes
+```
+
+The settings run `docker` outside Claude Code's sandbox, still in the box, and ask you before `run`, `exec`, `build` and `compose`. `--privileged` there means privileged inside the Sysbox container only.
+
+**Remove** one folder's Sysbox container and its images: `sudo /usr/local/libexec/sv-claude-sysbox remove <hash>`. Remove the option entirely: delete `/etc/sudoers.d/sv-claude-sysbox` and `/usr/local/libexec/sv-claude-sysbox`, remove each folder's container that way, then `sudo apt-get remove sysbox-ce`, and Docker if nothing else needs it.
 
 ## 6. Verify
 
@@ -264,6 +355,8 @@ sudo semodule -r sv_claude_box   # Fedora
 | `warning: the container that keeps the box's volumes didn't start` | Your session works. Until the next start, `podman system prune --volumes` would delete Claude's home folder and the copies. |
 | A command in the box can't find `node_modules`, a virtual environment or another ignored folder | Ignored files aren't synced. Create them in the box, for example with `sv-claude shell npm install`. |
 | Claude's changes stop reaching your folder | An `sv-claude sync` waiting for your answer holds the sync. Answer it. Otherwise, `~/.local/state/sv-claude/<folder>/sync.log` says what happened. |
+| `The Sysbox helper failed` | Run it yourself to see why: `sudo /usr/local/libexec/sv-claude-sysbox start <hash>`, with the hash from `ls ~/.local/state/sv-claude/`. On Ubuntu 26.04, check the AppArmor rule. |
+| `docker run -v` in the box sees an empty folder | The copy isn't shared with the Sysbox container. Build an image with the files instead, or copy them in with `docker cp`. |
 
 ## Without the box: Claude Code's sandbox alone
 
