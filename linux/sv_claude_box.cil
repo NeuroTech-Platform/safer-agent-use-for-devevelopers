@@ -1,0 +1,70 @@
+; The SELinux types of the sv-claude box, for Fedora and RHEL. Load them once, as root:
+;   semodule -i linux/sv_claude_box.cil
+; A box starts with --security-opt label=type:sv_claude_box_t, or with
+; sv_claude_box_containers_t when containers may run inside it.
+;
+; Both are container_t, Podman's default type for containers, through the same
+; type attributes, without reading the kernel's messages and dumps. They add the
+; rules Claude Code's own sandbox needs inside the box: mounting a new proc and a
+; new devpts in its own user namespace. container_userns_t has these two rules,
+; but it can't start the host's programs, which the box runs.
+(macro sv_claude_box ((type box))
+    (roletype system_r box)
+    (typeattributeset domain (box))
+    (typeattributeset container_domain (box))
+    (typeattributeset container_net_domain (box))
+    (typeattributeset svirt_sandbox_domain (box))
+    (typeattributeset sandbox_net_domain (box))
+    (typeattributeset mcs_constrained_type (box))
+    (typeattributeset corenet_unlabeled_type (box))
+    (typeattributeset corenet_unconfined_type (box))
+    (typeattributeset kernel_system_state_reader (box))
+    (typeattributeset process_user_target (box))
+    (typeattributeset syslog_client_type (box))
+    ; container_t's own rules, which no attribute carries: what it creates in a
+    ; tmpfs is container_file_t, and it may mount, map and mount on its files.
+    (typetransition box tmpfs_t dir container_file_t)
+    (typetransition box tmpfs_t file container_file_t)
+    (typetransition box tmpfs_t lnk_file container_file_t)
+    (allow box container_file_t (filesystem (mount unmount)))
+    (allow box container_file_t (dir (map)))
+    (allow box container_file_t (chr_file (execute map watch watch_reads)))
+    (allow box container_file_t (blk_file (map)))
+    (allow box container_file_t (fifo_file (map)))
+    (allow box container_file_t (lnk_file (map)))
+    (allow box container_file_t (sock_file (map)))
+    (allow box container_var_run_t (dir (ioctl lock mounton read)))
+    (allow box sysfs_t (dir (mounton)))
+    (allow box proc_type (file (ioctl lock open read)))
+    ; Programs kept in library folders, such as R's /usr/lib64/R/bin/*: a box can
+    ; already run any readable library file through the dynamic linker.
+    (allow box lib_t (file (execute execute_no_trans)))
+    ; The host's CA certificates (/etc/pki), for HTTPS, read-only: what the
+    ; container_read_certs boolean would give every container on the host.
+    (allow box cert_t (dir (getattr open read search)))
+    (allow box cert_t (file (getattr open read map lock ioctl)))
+    (allow box cert_t (lnk_file (getattr read)))
+    ; Claude Code's sandbox: a new proc and devpts in its own user namespace, and
+    ; tmpfs or bind mounts over host paths it hides, such as /etc/ssh/ssh_config.d.
+    ; mounton covers a path in the sandbox's own mount namespace only; it gives
+    ; no access to the file under it.
+    (allow box proc_t (filesystem (mount remount)))
+    (allow box devpts_t (filesystem (mount)))
+    ; Read-only binds of /dev/null over protected paths (bubblewrap 0.10, RHEL 10).
+    (allow box device_t (filesystem (remount)))
+    (allow box file_type (dir (mounton)))
+    (allow box file_type (file (mounton)))
+)
+
+(type sv_claude_box_t)
+(call sv_claude_box (sv_claude_box_t))
+
+; Containers inside the box: their runtime also mounts a cgroup filesystem and
+; masks paths under /proc and /sys, in their own namespaces.
+(type sv_claude_box_containers_t)
+(call sv_claude_box (sv_claude_box_containers_t))
+(allow sv_claude_box_containers_t cgroup_t (filesystem (mount remount unmount)))
+(allow sv_claude_box_containers_t proc_type (dir (mounton)))
+(allow sv_claude_box_containers_t proc_type (file (mounton)))
+(allow sv_claude_box_containers_t sysctl_type (dir (mounton)))
+(allow sv_claude_box_containers_t sysctl_type (file (mounton)))

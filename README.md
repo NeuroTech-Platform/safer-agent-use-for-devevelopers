@@ -34,9 +34,9 @@ Requires Claude Code 2.1.285 or later. Check with `claude --version`. The Claude
 
 1. Prepare your system:
    - macOS: [docs/macos.md](docs/macos.md)
-   - Linux: [docs/linux.md](docs/linux.md)
+   - Linux: [docs/linux.md](docs/linux.md), with a box around all of Claude Code, the counterpart of SandVault
    - Windows: [docs/windows.md](docs/windows.md)
-2. From this folder, install the settings and the instructions for Claude into the account where Claude runs sandboxed. On macOS with SandVault, that's SandVault's account: [macOS step 2](docs/macos.md#2-install-the-settings) replaces this step. Nothing applies until you do: Claude Code doesn't read `settings.jsonc` itself. `grep` removes the comment lines, because Claude Code reads strict JSON only:
+2. From this folder, install the settings and the instructions for Claude into the account where Claude runs sandboxed. On macOS with SandVault, that's SandVault's account: [macOS step 2](docs/macos.md#2-install-the-settings) replaces this step. On Linux with the box, [Linux step 2](docs/linux.md#2-settings-for-the-box) installs them in the box. Nothing applies until you do: Claude Code doesn't read `settings.jsonc` itself. `grep` removes the comment lines, because Claude Code reads strict JSON only:
 
    ```bash
    mkdir -p ~/.claude/rules
@@ -48,7 +48,7 @@ Requires Claude Code 2.1.285 or later. Check with `claude --version`. The Claude
 
    The first install saves your old settings in `settings.json.bak`. Move your own keys from there into `settings.jsonc`. Make every later change in `settings.jsonc` and repeat this step, because it overwrites `~/.claude/settings.json`.
 
-   The files in [rules/](rules/) are instructions Claude Code loads in every session. `sandbox.md` tells Claude how to write shell commands that work with the sandbox without extra prompts. `commands.md` holds the rules that hold without the sandbox: legible commands, which commands you approve, `gh` usage. `sandvault.md` is for SandVault's account only. On a computer without these settings, install only `commands.md`:
+   The files in [rules/](rules/) are instructions Claude Code loads in every session. `sandbox.md` tells Claude how to write shell commands that work with the sandbox without extra prompts. `commands.md` holds the rules that hold without the sandbox: legible commands, which commands you approve, `gh` usage. `sandvault.md` is for SandVault's account only, `box.md` for the Linux box. On a computer without these settings, install only `commands.md`:
 
    ```bash
    mkdir -p ~/.claude/rules && cp rules/commands.md ~/.claude/rules/
@@ -57,7 +57,7 @@ Requires Claude Code 2.1.285 or later. Check with `claude --version`. The Claude
 
 ## Verify
 
-Start Claude in a project folder: `claude`, `sv-claude` on macOS with SandVault, or the folder in the Desktop app's Code tab with the **Local** environment.
+Start Claude in a project folder: `claude`, `sv-claude` on macOS with SandVault or on Linux with the box, or the folder in the Desktop app's Code tab with the **Local** environment.
 
 In a terminal, run `/sandbox`. The Config tab must list `github.com` and the other allowed hosts. On Linux and WSL2, a Dependencies tab means a component is missing.
 

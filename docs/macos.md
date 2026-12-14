@@ -91,7 +91,7 @@ SandVault's account has its own home folder, so your `~/.claude` folder doesn't 
 ```bash
 mkdir -p "/Users/Shared/sv-$USER/user/.claude/rules" "/Users/Shared/sv-$USER/user/.claude/skills" ~/.claude/rules ~/.claude/skills
 grep -v '^[[:space:]]*//' settings.jsonc > "/Users/Shared/sv-$USER/user/.claude/settings.json"
-cp rules/*.md "/Users/Shared/sv-$USER/user/.claude/rules/"
+cp rules/sandbox.md rules/commands.md rules/sandvault.md "/Users/Shared/sv-$USER/user/.claude/rules/"
 rm -rf "/Users/Shared/sv-$USER/user/.claude/skills/no-email" ~/.claude/skills/no-email
 cp -R plugins/no-email "/Users/Shared/sv-$USER/user/.claude/skills/"
 cp -R plugins/no-email ~/.claude/skills/

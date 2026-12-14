@@ -326,10 +326,10 @@ check "Claude's edits in both worktrees reached you" "grep -qsx wt '$P/.worktree
 go 2; wait
 
 echo "### F. Your account never touches the copy"
-echo "  Lines that name the copy's path. Allowed: the line that builds it, and arguments to sv_side or sv."
+echo "  Lines that name the copy's path. Allowed: the line that builds it, and arguments to sv_side, sv, podman exec or the box's launcher."
 grep -n -E '"\$(COPY|CD)|\$COPY/|\$CD/' "${SV_CLAUDE_SCRIPT:-$HERE/../bin/sv-claude}" | show
 check "the copy's path goes only to SandVault's side" \
-    "! grep -E '\"\\\$(COPY|CD)|\\\$COPY/|\\\$CD/' '${SV_CLAUDE_SCRIPT:-$HERE/../bin/sv-claude}' | grep -v -E 'CD=\"\\\$COPY\"|sv_side \"\\\$ID\" [a-z]+ \"\\\$CD\"|sv -x \"\\\$MODE\" \"\\\$COPY\"' | grep -q ."
+    "! grep -E '\"\\\$(COPY|CD)|\\\$COPY/|\\\$CD/' '${SV_CLAUDE_SCRIPT:-$HERE/../bin/sv-claude}' | grep -v -E 'CD=\"\\\$COPY\"|sv_side \"\\\$ID\" [a-z]+ \"\\\$CD\"|sv -x \"\\\$MODE\" \"\\\$COPY\"|--workdir \"\\\$COPY\"|sv_claude_box\\.py\" start ' | grep -q ."
 
 if [ "${KEEP:-0}" = 1 ]; then echo "Test files kept: $T"; else rm -rf "$T"; fi
 echo "$NPASS passed, $NFAIL failed"

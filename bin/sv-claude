@@ -17,8 +17,19 @@ esac
 REVIEW="${SV_CLAUDE_REVIEW:-0}"
 INTERVAL="${SV_CLAUDE_INTERVAL:-3}"
 
+# Where Claude runs: SandVault's account on macOS; on Linux, a box of rootless
+# Podman (docs/linux.md). SV_CLAUDE_BACKEND chooses one, for the tests.
+case "${SV_CLAUDE_BACKEND:-$(uname -s)}" in
+    Darwin|sandvault) BACKEND=sandvault ;;
+    Linux|podman) BACKEND=podman ;;
+    *) echo "sv-claude runs on macOS, with SandVault, or on Linux." >&2; exit 1 ;;
+esac
+
+# A short hash: shasum on macOS, sha1sum where shasum is missing.
+sha1() { if command -v shasum > /dev/null; then shasum; else sha1sum; fi; }
+
 SRC="$(pwd -P)"
-SHARED="/Users/Shared/sv-$USER"
+SHARED="${SV_CLAUDE_SHARED:-/Users/Shared/sv-$USER}"
 SVUSER="sandvault-$USER"
 
 # Never share your home folder, or a folder above it, with SandVault.
@@ -88,30 +99,63 @@ excl_for() {  # pathspecs for the other entries that sit inside this one, on eit
         else case "$n/" in "$R"/?*) printf ':(literal)%s\n' "${n#"$R/"}" ;; esac; fi
     done
 }
-[ -d "$SHARED" ] || { echo "SandVault isn't set up for $USER. See docs/macos.md." >&2; exit 1; }
-
 # Your account never reads or writes the copy, because a link planted there could
-# lead it to your files. Everything in the copy runs as SandVault's account,
-# through the sudo rule SandVault installs for /usr/bin/env. Data passes
-# between the two accounts through pipes, as git objects.
-AS_SV=(sudo -n -H -u "$SVUSER" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin)
-( cd / && "${AS_SV[@]}" true < /dev/null > /dev/null 2>&1 ) || { echo "sv-claude can't run commands as $SVUSER. See docs/macos.md, step 1." >&2; exit 1; }
+# lead it to your files. Everything in the copy runs on the other side: as
+# SandVault's account on macOS, through the sudo rule SandVault installs for
+# /usr/bin/env; in the box on Linux, through podman exec. Data passes between
+# the two sides through pipes, as git objects.
+if [ "$BACKEND" = sandvault ]; then
+    [ -d "$SHARED" ] || { echo "SandVault isn't set up for $USER. See docs/macos.md." >&2; exit 1; }
+    AS_SV=(sudo -n -H -u "$SVUSER" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin)
+    ( cd / && "${AS_SV[@]}" true < /dev/null > /dev/null 2>&1 ) || { echo "sv-claude can't run commands as $SVUSER. See docs/macos.md, step 1." >&2; exit 1; }
+    WORKROOT="$SHARED/work"
+    STATEROOT="$HOME/Library/Caches/sv-claude"
+    INSTALL_GIT="brew install git"
+else
+    [ "$(id -u)" != 0 ] || { echo "Don't run sv-claude as root." >&2; exit 1; }
+    # The box's launcher, installed with sv-claude (docs/linux.md).
+    LIB="${SV_CLAUDE_LIB:-$HOME/.local/share/sv-claude}"
+    [ -f "$LIB/sv_claude_box.py" ] && [ -f "$LIB/seccomp_profile.py" ] || { echo "sv-claude's box files aren't in $LIB. See docs/linux.md, Install." >&2; exit 1; }
+    for t in podman python3 timeout; do command -v "$t" > /dev/null || { echo "$t isn't installed. See docs/linux.md, Install." >&2; exit 1; }; done
+    WORKROOT=/work
+    STATEROOT="${XDG_STATE_HOME:-$HOME/.local/state}/sv-claude"
+    INSTALL_GIT="your package manager, or see docs/linux.md"
+    # Podman reads sv-claude's own settings only, never yours, and talks to
+    # no other machine.
+    unset CONTAINERS_CONF_OVERRIDE CONTAINER_HOST CONTAINER_CONNECTION DOCKER_HOST
+    export CONTAINERS_CONF="$STATEROOT/containers.conf"
+    mkdir -p "$STATEROOT"
+    chmod 700 "$STATEROOT"
+    printf '%s\n' "# sv-claude's Podman settings, written at each start. Podman reads only" \
+        "# this file for sv-claude's boxes; yours stay for your own containers." \
+        '[containers]' 'env_host = false' 'http_proxy = false' > "$CONTAINERS_CONF"
+fi
 
+# Your side needs a git whose merge-tree merges trees, with --merge-base and -X,
+# and --attr-source: 2.43 is too old, 2.47 works.
 EMPTY="$(git hash-object -t tree /dev/null)"
-if ! git -C "$SRC/${REPOS[0]}" --attr-source="$EMPTY" merge-tree --write-tree --merge-base="$EMPTY" "$EMPTY" "$EMPTY" > /dev/null 2>&1; then
-    echo "sv-claude needs a newer git than $(git version). Install one with: brew install git" >&2
+if ! git -C "$SRC/${REPOS[0]}" --attr-source="$EMPTY" merge-tree --write-tree -X ours --merge-base="$EMPTY" "$EMPTY" "$EMPTY" > /dev/null 2>&1; then
+    echo "sv-claude needs a newer git than $(git version). Install one with: $INSTALL_GIT" >&2
     exit 1
 fi
-if ! ( cd / && "${AS_SV[@]}" git --attr-source="$EMPTY" version < /dev/null > /dev/null 2>&1 ); then
+# The box runs the host's own git.
+if [ "$BACKEND" = sandvault ] && ! ( cd / && "${AS_SV[@]}" git --attr-source="$EMPTY" version < /dev/null > /dev/null 2>&1 ); then
     echo "SandVault's account needs a newer git in /usr/bin. Update the Xcode Command Line Tools." >&2
     exit 1
 fi
 
-# One copy per folder: its name plus a short hash of its full path.
-NAME="$(basename "$SRC")-$(printf '%s' "$SRC" | shasum | cut -c1-8)"
-COPY="$SHARED/work/$NAME"
-# sv-claude's records for this folder, out of SandVault's reach.
-STATE="$HOME/Library/Caches/sv-claude/$NAME"
+# One copy per folder: its name plus a short hash of its full path. In the box,
+# the name keeps letters, digits, dots, dashes and underscores only.
+NAME="$(basename "$SRC")-$(printf '%s' "$SRC" | sha1 | cut -c1-8)"
+if [ "$BACKEND" = podman ]; then
+    COPY="$WORKROOT/$(printf '%s' "$NAME" | tr -c 'A-Za-z0-9._-' '_')"
+    BOXID="${NAME##*-}"
+    BOX="sv-claude-$BOXID"
+else
+    COPY="$WORKROOT/$NAME"
+fi
+# sv-claude's records for this folder, out of the other side's reach.
+STATE="$STATEROOT/$NAME"
 mkdir -p "$STATE"
 chmod 700 "$STATE"
 LOG="$STATE/sync.log"
@@ -158,7 +202,11 @@ NAME="$1" ID="$2" CMD="$3"
 shift 3
 # The environment is empty. HOME is this account's own.
 if [ -z "${HOME:-}" ] || [ ! -O "$HOME" ]; then
-    HOME="$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')"
+    if command -v dscl > /dev/null; then
+        HOME="$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')"
+    else
+        HOME="$(getent passwd "$(id -un)" | cut -d: -f6)"
+    fi
     export HOME
 fi
 D="$HOME/.cache/sv-claude/$NAME"
@@ -305,8 +353,35 @@ EOF
 # A command run through sudo inherits the current folder, stdin, stdout and
 # stderr. SandVault's side starts in /, because it can't read your folder. It
 # gets none of your terminal or files: stderr goes to /dev/null, and each call
-# below sets stdin and stdout to /dev/null or to a pipe.
-sv_side() { ( cd / && "${AS_SV[@]}" /bin/bash -c "$SVSIDE" sv-side "$NAME" "$@" 2> /dev/null ); }
+# below sets stdin and stdout to /dev/null or to a pipe. In the box, each call
+# is a podman exec as the box's user, with an empty environment, stopped after
+# 10 minutes.
+if [ "$BACKEND" = sandvault ]; then
+    sv_side() { ( cd / && "${AS_SV[@]}" /bin/bash -c "$SVSIDE" sv-side "$NAME" "$@" 2> /dev/null ); }
+else
+    EXEC=(podman exec --interactive --workdir /)
+    if podman exec --help 2> /dev/null | grep -q -- --no-session; then EXEC+=(--no-session); fi
+    sv_side() { timeout --kill-after=10 600 "${EXEC[@]}" "$SIDEBOX" /usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/claude /bin/bash -c "$SVSIDE" sv-side "$NAME" "$@" 2> /dev/null; }
+fi
+# Box: start_box NAME online|offline starts it; the cleanup at exit removes it.
+SIDEBOX=""
+BOXUP=""
+start_box() {
+    local said
+    said="$(python3 -I "$LIB/sv_claude_box.py" start "$1" "$BOXID" "$2" "$STATE" "$COPY")" || return 1
+    BOXUP="$1"; SIDEBOX="$1"
+    # A new, empty copy, for instance after podman volume rm or prune: forget
+    # the last sync on both sides, so the copy starts from your folder again
+    # instead of looking as if Claude deleted every file.
+    if [ "$said" = new-copy ] && compgen -G "$STATE/*.state" > /dev/null; then
+        rm -f "$STATE"/*.state "$STATE"/*.tips "$STATE"/*.uhead "$STATE"/*.githold "$STATE"/*.held \
+            "$STATE"/*.pending "$STATE"/*.copyonly "$STATE"/*.index
+        "${EXEC[@]}" "$SIDEBOX" /usr/bin/rm -rf "/home/claude/.cache/sv-claude/$NAME" < /dev/null > /dev/null 2>&1 || true
+        log "the copy was gone; a new one starts from your folder"
+        echo "The copy was gone, for instance after podman volume prune. A new one starts from your folder." >&2
+    fi
+}
+box_running() { [ "$(podman container inspect --format '{{.State.Running}}' "$BOX" 2> /dev/null)" = true ]; }
 
 use() {  # use REPO: the paths for one repository
     R="$1"
@@ -315,16 +390,21 @@ use() {  # use REPO: the paths for one repository
     for i in "${!REPOS[@]}"; do if [ "${REPOS[$i]}" = "$R" ]; then RD="${RDIRS[$i]}"; fi; done
     if [ "$R" = . ]; then RD="$SRC"; CD="$COPY"; else CD="$COPY/$R"; fi
     RN="$(basename "$RD")"
-    ID="$(printf '%s' "$R" | shasum | cut -c1-8)"
+    ID="$(printf '%s' "$R" | sha1 | cut -c1-8)"
     US="$STATE/$ID.git"
     UI="$STATE/$ID.index"
     ST="$STATE/$ID.state"
 }
 gu() { git "${GITC[@]}" --git-dir="$US" "$@"; }
 log() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" >> "$LOG"; }
-notify() {  # a macOS notification; the text is passed as data, never as script
+notify() {  # a desktop notification; the text is passed as data, never as script or markup
     log "$1"
-    osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "sv-claude"' -e 'end run' "$1" > /dev/null 2>&1 || true
+    if [ "$BACKEND" = sandvault ]; then
+        osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "sv-claude"' -e 'end run' "$1" > /dev/null 2>&1 || true
+    elif command -v notify-send > /dev/null; then
+        local t="${1//&/'&amp;'}"; t="${t//</'&lt;'}"; t="${t//>/'&gt;'}"
+        notify-send --app-name=sv-claude -- sv-claude "$t" > /dev/null 2>&1 || true
+    fi
 }
 
 u_tree() {  # your folder as git sees it, plus .claude/tmp/review, without .env files, as a tree
@@ -576,7 +656,7 @@ no_history() {  # a shallow or partial clone can't make a complete bundle
 user_sig() {  # your HEAD and all your refs, in one line: a change means the copy must follow
     printf '%s %s %s\n' "$(git -C "$RD" symbolic-ref -q HEAD || git -C "$RD" rev-parse -q --verify HEAD || true)" \
         "$(git -C "$RD" rev-parse -q --verify HEAD || true)" \
-        "$(git -C "$RD" for-each-ref --format='%(objectname)%(refname)' refs/heads refs/tags refs/remotes | shasum | cut -c1-16)"
+        "$(git -C "$RD" for-each-ref --format='%(objectname)%(refname)' refs/heads refs/tags refs/remotes | sha1 | cut -c1-16)"
 }
 # The copy's own repository follows yours: your branches, tags and
 # remote-tracking branches as a bundle, your HEAD, and your origin URL without
@@ -693,11 +773,22 @@ lock() {  # lock DIR MESSAGE [WAIT]
     echo $$ > "$1/pid"
     LOCKS+=("$1")
 }
+unlock() {  # unlock DIR: drop a lock this run holds
+    local l
+    local -a keep=()
+    rm -rf "$1"
+    for l in ${LOCKS[@]+"${LOCKS[@]}"}; do [ "$l" = "$1" ] || keep+=("$l"); done
+    LOCKS=(${keep[@]+"${keep[@]}"})
+}
 cleanup() {
     if [ -n "$LOOP" ]; then touch "$STATE/stop"; kill "$LOOP" 2> /dev/null || true; fi
+    # The box goes; its volumes, Claude's home folder and the copy, stay.
+    if [ -n "$BOXUP" ]; then podman rm --force --time 0 "$BOXUP" > /dev/null 2>&1 || true; fi
     for l in ${LOCKS[@]+"${LOCKS[@]}"}; do rm -rf "$l"; done
 }
 trap cleanup EXIT
+# On Linux, a closed terminal or a kill also removes the box.
+if [ "$BACKEND" = podman ]; then trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; fi
 
 # A repository or worktree you add during the session is synced from the next
 # cycle; one you remove stops. Its copy stays.
@@ -745,11 +836,65 @@ sync_loop() {
     done
 }
 
+# Claude, or a shell, on the copy. The copy's path stays the same for this
+# folder, so --continue and --resume find earlier conversations. In the box,
+# Claude starts without a login shell, so no file in its home folder can put
+# another bwrap or socat first on its PATH; the pins hold its sandbox at full
+# strength, whatever a project's settings say. Your login token, if you saved
+# one, goes to Claude's process only.
+launch() {
+    if [ "$BACKEND" = sandvault ]; then
+        if [ $# -gt 0 ]; then
+            sv -x "$MODE" "$COPY" -- "$@" || true
+        else
+            sv -x "$MODE" "$COPY" || true
+        fi
+        return
+    fi
+    local token="" tf="${XDG_CONFIG_HOME:-$HOME/.config}/sv-claude/token"
+    local -a opts=(--interactive --detach-keys= --workdir "$COPY"
+        --env HOME=/home/claude --env USER=claude --env LOGNAME=claude --env SHELL=/bin/bash
+        --env PATH=/run/sv-claude/bin:/usr/local/bin:/usr/bin:/bin
+        --env "TERM=${TERM:-xterm-256color}" --env "LANG=${LANG:-C.UTF-8}")
+    if [ -t 0 ] && [ -t 1 ]; then opts+=(--tty); fi
+    if [ -n "${COLORTERM:-}" ]; then opts+=(--env "COLORTERM=$COLORTERM"); fi
+    if [ "$MODE" = claude ]; then
+        if [ -f "$tf" ]; then
+            if [ ! -O "$tf" ] || [ -n "$(find "$tf" -perm /077)" ]; then
+                echo "$tf must be yours, and readable by you only: chmod 600 $tf" >&2; return 1
+            fi
+            token="$(tr -d '[:space:]' < "$tf")"
+            opts+=(--env CLAUDE_CODE_OAUTH_TOKEN)
+        fi
+        CLAUDE_CODE_OAUTH_TOKEN="$token" podman exec "${opts[@]}" "$SIDEBOX" claude --settings /run/sv-claude/pins.json "$@" || true
+    elif [ $# -gt 0 ]; then
+        podman exec "${opts[@]}" "$SIDEBOX" "$@" || true
+    else
+        podman exec "${opts[@]}" "$SIDEBOX" /bin/bash -l || true
+    fi
+}
+
+# On Linux, "sv-claude shell" during a session opens a shell in its box.
+if [ "$BACKEND" = podman ] && [ "$MODE" = shell ] && [ -d "$STATE/session" ] && ! stale "$STATE/session" && box_running; then
+    SIDEBOX="$BOX"
+    launch "$@"
+    exit 0
+fi
+
 if [ "$MODE" = sync ]; then
     compgen -G "$STATE/*.state" > /dev/null || { echo "No sv-claude session has run in this folder yet." >&2; exit 1; }
     lock "$STATE/cycle" "A sync is still running. Try again in a moment." 60
+    # On Linux: the session's box, if one runs; else a box of its own, without a network.
+    if [ "$BACKEND" = podman ]; then
+        if [ -d "$STATE/session" ] && ! stale "$STATE/session" && box_running; then
+            SIDEBOX="$BOX"
+        else
+            start_box "$BOX-sync" offline || exit 1
+            compgen -G "$STATE/*.state" > /dev/null || { echo "Nothing to sync: the next session starts the copy again." >&2; exit 0; }
+        fi
+    fi
     for r in "${REPOS[@]}"; do
-        if [ -f "$STATE/$(printf '%s' "$r" | shasum | cut -c1-8).state" ]; then
+        if [ -f "$STATE/$(printf '%s' "$r" | sha1 | cut -c1-8).state" ]; then
             cycle "$r" ask || echo "Couldn't sync $r. See $LOG" >&2
         fi
     done
@@ -758,6 +903,13 @@ if [ "$MODE" = sync ]; then
 fi
 
 lock "$STATE/session" "A session for this folder is running already. To review held changes, run: sv-claude sync"
+if [ "$BACKEND" = podman ]; then
+    # Wait for an "sv-claude sync" between sessions to end: it uses the copy too.
+    lock "$STATE/cycle" "A sync is still running. Try again when it ends." 60
+    echo "Starting the box"
+    start_box "$BOX" online || exit 1
+    unlock "$STATE/cycle"
+fi
 echo "Syncing $SRC ($WHAT) with $COPY"
 # On failure, show the last errors of both sides. SandVault's side is shown as
 # data: printable characters only, each line marked.
@@ -776,13 +928,7 @@ rm -f "$STATE/stop"
 sync_loop >> "$LOG" 2>&1 &
 LOOP=$!
 
-# Run Claude, or a shell, on the copy. The copy's path stays the same for this
-# folder, so --continue and --resume find earlier conversations.
-if [ $# -gt 0 ]; then
-    sv -x "$MODE" "$COPY" -- "$@" || true
-else
-    sv -x "$MODE" "$COPY" || true
-fi
+launch "$@" || true
 
 # A last sync, then stop.
 touch "$STATE/stop"
@@ -800,9 +946,13 @@ for r in "${REPOS[@]}"; do
 done
 log "stopped"
 # Programs still running as SandVault's account, other than macOS's own agents,
-# its Docker VM, and sv-claude's own helpers.
-LEFT="$(ps -u "$SVUSER" -o pid=,command= 2> /dev/null \
-    | awk '$2 !~ "^/(System|usr/libexec|usr/sbin)/" && $0 !~ "limactl|/\\.colima/|sv-side"' | cut -c1-120 || true)"
+# its Docker VM, and sv-claude's own helpers. On Linux, the box and everything
+# in it stop at exit.
+LEFT=""
+if [ "$BACKEND" = sandvault ]; then
+    LEFT="$(ps -u "$SVUSER" -o pid=,command= 2> /dev/null \
+        | awk '$2 !~ "^/(System|usr/libexec|usr/sbin)/" && $0 !~ "limactl|/\\.colima/|sv-side"' | cut -c1-120 || true)"
+fi
 if [ -n "$LEFT" ]; then
     echo "Still running as $SVUSER:"
     printf '%s\n' "$LEFT" | sed 's/^ */  /'
